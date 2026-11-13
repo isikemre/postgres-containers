@@ -192,6 +192,54 @@ steckt in [`pgee/ci/`](pgee/ci), damit sie sich auch lokal testen lässt.
 
 ### Ablauf
 
+```mermaid
+flowchart TB
+  subgraph ext["Internet, über HTTP-Proxy"]
+    up["CloudNativePG<br/>postgres-containers main"]
+  end
+  cy["CYBERTEC-APT-Repo<br/>oder interner Mirror"]
+
+  subgraph gl["GitLab"]
+    nightly(["Schedule nachts<br/>PGEE_TASK=sync"])
+    weekly(["Schedule wöchentlich<br/>PGEE_TASK=rebuild"])
+    sync["sync<br/>Upstream mergen,<br/>pgeeVersions anheben"]
+    conflict["Job rot:<br/>Konflikt von Hand lösen"]
+    mr["MR pgee/upstream-sync<br/>Auto-Merge"]
+    main["main"]
+    build["build<br/>bake, push testing"]
+    smoke["smoke<br/>smoke-local.sh<br/>pro Image per Digest"]
+    promote["promote<br/>nur auf main"]
+  end
+
+  subgraph reg["Harbor"]
+    testing[("postgresql-ee-testing")]
+    prod[("postgresql-ee")]
+  end
+
+  subgraph ops["GitOps, manuell"]
+    cat["ClusterImageCatalog<br/>Tag + Digest"]
+    k8s["CNPG-Cluster"]
+  end
+
+  nightly --> sync
+  up -- git merge --> sync
+  cy -- apt-cache madison --> sync
+  sync -. Merge-Konflikt .-> conflict
+  sync -- push mit MR --> mr
+  mr --> build
+  mr -- Pipeline grün --> main
+  main --> build
+  weekly --> build
+  cy -- apt install --> build
+  build --> testing
+  testing --> smoke
+  smoke --> promote
+  promote -- skopeo copy, gleicher Digest --> prod
+  promote -- Artefakt catalogs/ --> cat
+  cat -- MR im GitOps-Repo --> k8s
+  prod -. Pull per Digest .-> k8s
+```
+
 | Auslöser | Jobs | Ergebnis |
 |---|---|---|
 | Schedule `PGEE_TASK=sync`, nachts | `sync` | Merged `main` von Upstream-CNPG, hebt `pgeeVersions` auf das neueste Minor-Release im CYBERTEC-Repo, öffnet einen MR mit Auto-Merge |
