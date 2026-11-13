@@ -129,6 +129,7 @@ Für air-gapped Umgebungen:
 |---|---|
 | `httpProxy`, `httpsProxy`, `noProxy` | Werden als `http_proxy`/`HTTP_PROXY` usw. an apt und pip im Build gereicht. Nicht gesetzt heißt nicht übergeben, ein Proxy aus `~/.docker/config.json` greift dann weiter |
 | `baseImagePrefix` | Wird vor das Debian-Basisimage gesetzt, z. B. `registry.example.com/dockerhub/`, um über einen Registry-Mirror zu ziehen |
+| `pgeeBaseImages` | Ersetzt die Debian-Basisimages, kommagetrennt mit Digest, z. B. `ubuntu:noble@sha256:...`. Der Tag-Suffix ist der Codename (`17-minimal-noble`) |
 
 Proxy-Werte stehen mit `mode=max` in der Provenance-Attestation, deshalb keine
 Zugangsdaten in die Proxy-URL schreiben. Die BuildKit-Instanz selbst braucht
@@ -183,6 +184,109 @@ Push in eine private Registry (z. B. Harbor):
   (`...:17-minimal-trixie@sha256:...`). Der Digest steht in der Bake-Ausgabe
   oder in `docker buildx imagetools inspect`.
 
+## GitLab CI (air-gapped)
+
+[`.gitlab-ci.yml`](.gitlab-ci.yml) baut die Images in einer self-managed
+GitLab-Instanz, die nur über einen HTTP-Proxy ins Internet kommt. Die Logik
+steckt in [`pgee/ci/`](pgee/ci), damit sie sich auch lokal testen lässt.
+
+### Ablauf
+
+| Auslöser | Jobs | Ergebnis |
+|---|---|---|
+| Schedule `PGEE_TASK=sync`, nachts | `sync` | Merged `main` von Upstream-CNPG, hebt `pgeeVersions` auf das neueste Minor-Release im CYBERTEC-Repo, öffnet einen MR mit Auto-Merge |
+| Merge Request | `bake-config`, `build`, `smoke` | Images in `<registry>/postgresql-ee-testing`, Smoke-Test pro Image |
+| Default-Branch | zusätzlich `promote` | Kopie nach `<registry>/postgresql-ee` mit demselben Digest, `ClusterImageCatalog`s als Artefakt (`catalogs/`) |
+| Schedule `PGEE_TASK=rebuild`, wöchentlich | wie Default-Branch | Frische Images mit den Sicherheitsupdates von Basis und CYBERTEC-Paketen |
+
+`build`, `smoke` und `promote` laufen nur, wenn sich `Dockerfile`,
+`docker-bake.hcl`, `pgee/` oder `.gitlab-ci.yml` geändert haben, außer bei
+Schedules und manuell gestarteten Pipelines. Ändert ein Upstream-Merge nur
+`.github/` oder die Upstream-Kataloge, wird nichts gebaut.
+
+Ein Merge-Konflikt mit Upstream lässt `sync` fehlschlagen. Dann den Branch
+`pgee/upstream-sync` von Hand mergen. Eine neue Major-Version bei CYBERTEC
+meldet `sync` nur im Log. Sie wird bewusst von Hand in `pgeeVersions`
+aufgenommen, weil dafür ein Major-Upgrade der Cluster ansteht.
+
+Die Kataloge referenzieren den Tag mit Zeitstempel plus Digest. Ein neues
+Image erreicht die Cluster also erst, wenn der Katalog im GitOps-Repo
+aktualisiert wird. Das ist das Freigabe-Gate für Produktion. CNPG rollt die
+Cluster dann neu aus.
+
+### Warum kein Renovate
+
+Upstream pflegt Basis-Digests, Barman und PostgreSQL-Versionen bereits selbst
+mit Renovate und einem wöchentlichen Versions-Job. Der nächtliche Merge
+übernimmt das alles. Ein eigenes Renovate würde dieselben Zeilen anfassen und
+Merge-Konflikte mit Upstream erzeugen. Upstream nicht bekannt sind nur zwei
+Dinge:
+
+- die PGEE-Versionen: `sync` liest sie mit `apt-cache madison` aus demselben
+  Repo, aus dem der Build installiert, mit denselben Zugangsdaten
+- das Ubuntu-Basisimage: `build` löst `PGEE_BASE_IMAGES` bei jedem Build auf
+  den aktuellen Digest auf und schreibt ihn in die Annotation
+  `org.opencontainers.image.base.digest`
+
+Ein eigenes Renovate wäre ein weiterer Bot mit eigenem Image und eigener
+Konfiguration für das authentifizierte Debian-Repo, der denselben Zweck
+erfüllt.
+
+### Einrichtung
+
+Alle Images, die die Jobs brauchen, vorher in die Registry spiegeln
+(Harbor-Proxy-Cache) und die Variablen unten auf diese Pfade setzen:
+`docker:29-cli`, `docker:29-dind`, `moby/buildkit`, `quay.io/skopeo/stable`,
+`ubuntu:noble`.
+
+CI/CD-Variablen des Projekts:
+
+| Variable | Typ | Inhalt |
+|---|---|---|
+| `PGEE_REGISTRY` | Variable | Registry-Projekt, z. B. `registry.example.com/db` |
+| `REGISTRY_USER`, `REGISTRY_PASSWORD` | Variable, masked | Robot-Account mit Push auf `PGEE_REGISTRY` |
+| `BASE_IMAGE_PREFIX` | Variable | Proxy-Cache für Docker Hub, z. B. `registry.example.com/dockerhub/library/` |
+| `PGEE_BASE_IMAGES` | Variable | Default `ubuntu:noble`, ergibt Tags wie `17-minimal-noble`. Leer: die Debian-Liste aus `docker-bake.hcl` |
+| `APT_SOURCES`, `APT_AUTH`, `APT_KEYRING` | File, protected | wie unter [Build](#build) |
+| `INTERNAL_CA` | File | CA der Registry, optional |
+| `PGEE_HTTP_PROXY`, `PGEE_HTTPS_PROXY`, `PGEE_NO_PROXY` | Variable | Proxy für apt im Build und für den Upstream-Fetch |
+| `PGEE_SYNC_TOKEN` | Variable, masked, protected | Project Access Token, Rolle Maintainer, Scope `write_repository` |
+| `DOCKER_IMAGE`, `DIND_IMAGE`, `BUILDKIT_IMAGE`, `SKOPEO_IMAGE`, `SYNC_IMAGE` | Variable | Pfade der gespiegelten Job-Images |
+| `PLATFORMS` | Variable | Default `linux/amd64` |
+
+Optional: `UPSTREAM_URL` zeigt auf einen internen Mirror, wenn der Runner
+GitHub nicht über den Proxy erreicht. `SYNC_AUTO_MERGE=false` lässt die
+Sync-MRs auf einen Menschen warten. `BUILDX_CREATE_ARGS` ersetzt den
+Builder, z. B. `--driver remote tcp://buildkitd.ci:1234`.
+
+Pipeline-Schedules auf dem Default-Branch:
+
+- `sync`, z. B. `0 2 * * *`, Variable `PGEE_TASK=sync`
+- `rebuild`, z. B. `0 4 * * 1`, Variable `PGEE_TASK=rebuild`
+
+Im Projekt „Pipelines must succeed“ einschalten. Für die
+`postgresql-ee-testing`-Repos in Harbor eine Tag-Retention setzen. Für
+`postgresql-ee` „Scan on push“ aktivieren (Trivy in Harbor).
+
+Runner:
+
+- `build` und `smoke` brauchen Docker-in-Docker, also einen privilegierten
+  Runner. Der dind-Daemon muss der Registry vertrauen, weil er das
+  BuildKit-Image zieht. Bei einer internen CA heißt das z. B.
+  `volumes = ["/etc/docker/certs.d:/etc/docker/certs.d:ro", "/certs/client"]`
+  in der Runner-Konfiguration. Ohne privilegierte Runner läuft der Build gegen
+  einen separat betriebenen `buildkitd` über `BUILDX_CREATE_ARGS`. Die
+  Services in `.buildx` können dann entfallen.
+- Der Smoke-Test ([`smoke-local.sh`](pgee/test/smoke-local.sh)) läuft als
+  `RUN`-Schritt in BuildKit gegen das Testing-Image per Digest. Er braucht
+  also keinen Docker-Daemon, der Images startet.
+- Die Images werden vor dem Kopieren nach `postgresql-ee` getestet. Was dort
+  liegt, hat den Smoke-Test bestanden.
+
+`verify-tde.sh` und der Abnahmeplan brauchen einen Cluster und laufen nicht
+in der Pipeline. Vor einem Update von CNPG oder bei einer neuen PGEE-Major
+gehören sie weiterhin auf einen Testcluster.
+
 ## Testen
 
 - [`pgee/test/smoke-local.sh`](pgee/test/smoke-local.sh) testet ein Image ohne
@@ -223,6 +327,10 @@ k3d, jeweils mit `file` und mit `key-manager` + Vault:
   `data.tar` noch in den entpackten WAL-Segmenten, der Schlüssel auch nicht.
   Im selben Lauf enthält ein `pg_dump` den Marker im Klartext
 - Build über einen HTTP-Proxy (Debian per HTTP, CYBERTEC per CONNECT)
+- GitLab-CI-Skripte lokal (13.11.2026, arm64, Ubuntu 24.04 als Basis):
+  `build.sh`, `smoke.sh` (alle vier Images bestanden, ein Nicht-PGEE-Image
+  fällt durch), `promote.sh` (Digest und Attestations bleiben gleich),
+  `sync.sh` (Upstream-Merge ohne Konflikt, 17.10 → 17.11)
 - `docker buildx bake --push` mit Standard-Ausgabe (OCI-Index, SBOM,
   Provenance) in eine Registry, Pull per Digest durch k3d
 - Major-Upgrade 17 → 18 in-place (CNPG `pg_upgrade`) auf arm64: **scheitert**,

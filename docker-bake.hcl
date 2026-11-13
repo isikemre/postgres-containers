@@ -43,6 +43,13 @@ variable "baseImagePrefix" {
   default = ""
 }
 
+// PGEE only: comma-separated base images that replace the Debian list below,
+// e.g. "ubuntu:noble@sha256:...". Each needs a digest. The tag suffix is the
+// part of the tag before the first "-" (noble, trixie).
+variable "pgeeBaseImages" {
+  default = ""
+}
+
 // HTTP proxy for apt/pip inside the build. Unset values are not passed, so a
 // proxy configured in ~/.docker/config.json keeps working.
 variable "httpProxy" {
@@ -106,7 +113,7 @@ target "default" {
     ] : t if pgEdition == "" || t != "system"]
     // Get the list of PostgreSQL versions, filtering preview versions if already stable
     pgVersion = pgEdition == "" ? getPgVersions(postgreSQLVersions, postgreSQLPreviewVersions) : pgeeVersions
-    base = [
+    base = pgEdition != "" && pgeeBaseImages != "" ? split(",", pgeeBaseImages) : [
       // renovate: datasource=docker versioning=loose
       "debian:trixie-slim@sha256:f6b08b09a05725f9431502d3b5714f5c4576e82c1a84fa1debe0c24a7e0c3ec4",
       // renovate: datasource=docker versioning=loose
@@ -162,7 +169,7 @@ target "default" {
     "index,manifest:org.opencontainers.image.documentation=${url}",
     "index,manifest:org.opencontainers.image.authors=${authors}",
     "index,manifest:org.opencontainers.image.licenses=Apache-2.0",
-    "index,manifest:org.opencontainers.image.base.name=docker.io/library/debian:${tag(base)}",
+    "index,manifest:org.opencontainers.image.base.name=docker.io/library/${index(split("@", base), 0)}",
     "index,manifest:org.opencontainers.image.base.digest=${digest(base)}"
   ]
   labels = {
@@ -177,7 +184,7 @@ target "default" {
     "org.opencontainers.image.documentation" = "${url}",
     "org.opencontainers.image.authors" = "${authors}",
     "org.opencontainers.image.licenses" = "Apache-2.0"
-    "org.opencontainers.image.base.name" = "docker.io/library/debian:${tag(base)}"
+    "org.opencontainers.image.base.name" = "docker.io/library/${index(split("@", base), 0)}"
     "org.opencontainers.image.base.digest" = "${digest(base)}"
   }
 }
