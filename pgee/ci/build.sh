@@ -1,75 +1,51 @@
 #!/bin/sh
 # Builds the PGEE images and pushes them to <PGEE_REGISTRY>/postgresql-ee-testing.
-# Writes images.txt for smoke.sh and promote.sh, one line per image:
+# Writes _pgee/images.txt for smoke.sh and promote.sh, one line per image:
+#
 #   <repository>@<digest> <tag reference> <tag reference> ...
 #
-#   APT_SOURCES, APT_AUTH, APT_KEYRING  files for the CYBERTEC repository,
-#                      see pgee/apt/*.example (APT_AUTH, APT_KEYRING optional)
-#   BASE_IMAGE_PREFIX  e.g. registry.example.com/dockerhub/library/
-#   PGEE_BASE_IMAGES   e.g. ubuntu:noble; tags are resolved to digests here
-#   PGEE_HTTP_PROXY, PGEE_HTTPS_PROXY, PGEE_NO_PROXY  proxy for apt in the build
-#   PLATFORMS          default linux/amd64
-#   BAKE_TARGETS       default "default" (all PGEE targets)
-#   BAKE_EXTRA_ARGS    passed to bake, e.g. --set *.args.PGEE_ALLOW_DEMO=true
+# Variables: see buildx.sh and pgee/docker-bake.hcl, plus
+#
+#   PLATFORMS      default linux/amd64
+#   BAKE_TARGETS   default pgee, i.e. all images
 set -eu
-. pgee/ci/buildx-setup.sh
+cd "$(dirname "$0")/../.."
+: "${APT_SOURCES:?file with the CYBERTEC repository, see pgee/examples/cybertec.sources}"
+. pgee/ci/buildx.sh
 
-# Bake only reads secret files inside the context without --allow; _*/ is
-# in .gitignore. Removed again on exit, the build directory may be reused.
-trap 'rm -rf _pgee' EXIT
+# Pin the base images to their current digest, so the images record exactly
+# what they were built from.
+bases=
+for base in $(printf '%s' "${PGEE_BASE_IMAGES:-ubuntu:noble}" | tr ',' ' '); do
+	case $base in
+	*@sha256:*) ;;
+	*) base="$base@$(docker buildx imagetools inspect "${BASE_IMAGE_PREFIX:-}$base" --format '{{.Manifest.Digest}}')" ;;
+	esac
+	bases="${bases:+$bases,}$base"
+done
+export PGEE_BASE_IMAGES="$bases"
+echo "Base images: $bases"
+
 mkdir -p _pgee
-cp "${APT_SOURCES:?file with the deb822 source of the CYBERTEC repository}" _pgee/ci.sources
-export aptSources=_pgee/ci.sources
-if [ -n "${APT_AUTH:-}" ]; then
-	cp "$APT_AUTH" _pgee/ci.auth
-	export aptAuth=_pgee/ci.auth
-fi
-if [ -n "${APT_KEYRING:-}" ]; then
-	cp "$APT_KEYRING" _pgee/ci.asc
-	export aptKeyring=_pgee/ci.asc
-fi
+rm -f _pgee/images.txt
+export revision="${CI_COMMIT_SHA:-$(git rev-parse HEAD 2>/dev/null || true)}"
+# The APT files may lie outside the repository.
+export BUILDX_BAKE_ENTITLEMENTS_FS=0
+# shellcheck disable=SC2086 # a list of targets
+docker buildx bake -f docker-bake.hcl -f pgee/docker-bake.hcl --push --metadata-file _pgee/metadata.json \
+	--set "*.platform=${PLATFORMS:-linux/amd64}" ${BAKE_TARGETS:-pgee}
 
-export pgEdition=ee
-export environment=testing
-export registry="$PGEE_REGISTRY"
-export revision="${CI_COMMIT_SHA:-}"
-export baseImagePrefix="${BASE_IMAGE_PREFIX:-}"
-export httpProxy="${PGEE_HTTP_PROXY:-}"
-export httpsProxy="${PGEE_HTTPS_PROXY:-}"
-export noProxy="${PGEE_NO_PROXY:-}"
-
-# Pin every base image to its current digest, so the build picks up the
-# newest base and still records exactly which one it used.
-if [ -n "${PGEE_BASE_IMAGES:-}" ]; then
-	bases=
-	for b in $(printf '%s' "$PGEE_BASE_IMAGES" | tr ',' ' '); do
-		case $b in
-		*@sha256:*) ;;
-		*) b="$b@$(docker buildx imagetools inspect "$baseImagePrefix$b" --format '{{.Manifest.Digest}}')" ;;
-		esac
-		bases="${bases:+$bases,}$b"
-	done
-	export pgeeBaseImages="$bases"
-	echo "Base images: $pgeeBaseImages"
-fi
-
-# shellcheck disable=SC2086 # lists of targets and arguments
-docker buildx bake --push --metadata-file metadata.json \
-	--set "*.platform=${PLATFORMS:-linux/amd64}" ${BAKE_EXTRA_ARGS:-} \
-	${BAKE_TARGETS:-default}
-
-# Bake writes one object per target with "containerimage.digest" and
-# "image.name" (comma-separated tags).
+# One object per target, with "containerimage.digest" and "image.name"
+# (comma-separated tag references). awk, because the docker image has no jq.
 awk '
-	/^  "[^"]+": \{/ { d = ""; n = "" }
-	/^    "containerimage\.digest": / { d = $2; gsub(/[",]/, "", d) }
-	/^    "image\.name": / { n = $2; gsub(/"/, "", n); gsub(/,$/, "", n) }
+	/^  "[^"]+": \{/ { digest = ""; names = "" }
+	/^    "containerimage\.digest": / { digest = $2; gsub(/[",]/, "", digest) }
+	/^    "image\.name": / { names = $2; gsub(/"/, "", names); gsub(/,$/, "", names) }
 	/^  \}/ {
-		if (d == "" || n == "") { print "no digest or name in metadata.json" > "/dev/stderr"; exit 1 }
-		split(n, t, ",")
-		repo = t[1]; sub(/:[^:\/]*$/, "", repo)
-		gsub(/,/, " ", n)
-		print repo "@" d, n
+		if (digest == "" || names == "") { print "no digest or name in _pgee/metadata.json" >"/dev/stderr"; exit 1 }
+		repo = names; sub(/,.*/, "", repo); sub(/:[^:\/]*$/, "", repo)
+		gsub(/,/, " ", names)
+		print repo "@" digest, names
 	}
-' metadata.json >images.txt
-cat images.txt
+' _pgee/metadata.json >_pgee/images.txt
+cat _pgee/images.txt

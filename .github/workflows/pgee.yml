@@ -1,0 +1,61 @@
+# Keeps this repository current: merges CNPG and raises the PGEE versions every
+# night, then builds and tests the images. Uses CYBERTEC's public demo packages.
+# No image leaves the job.
+name: PGEE
+
+on:
+  schedule:
+    - cron: "30 1 * * *"
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: pgee-${{ github.ref }}
+
+jobs:
+  images:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    services:
+      registry:
+        image: registry:2
+        ports: ["5000:5000"]
+    env:
+      PGEE_REGISTRY: localhost:5000/pgee
+      PGEE_ALLOW_DEMO: "true"
+      BUILDX_CREATE_ARGS: --driver docker-container --driver-opt network=host
+      UPDATE: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Use the demo repository
+        run: |
+          sed 's|/pgee$|/public|' pgee/examples/cybertec.sources >"$RUNNER_TEMP/demo.sources"
+          echo "APT_SOURCES=$RUNNER_TEMP/demo.sources" >>"$GITHUB_ENV"
+
+      - name: Merge CNPG and raise the PGEE versions
+        if: env.UPDATE == 'true'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          sh pgee/ci/update.sh
+
+      - name: Check that pgee/Dockerfile is current
+        run: sh pgee/ci/render.sh --check
+
+      - name: Build
+        run: sh pgee/ci/build.sh
+
+      - name: Test
+        run: sh pgee/ci/smoke.sh
+
+      - name: Push the update
+        if: env.UPDATE == 'true'
+        run: git push origin "HEAD:$GITHUB_REF_NAME"

@@ -3,7 +3,7 @@
 # Needs kubectl only (no cnpg plugin). Destructive: it switches over, kills
 # the primary and scales the cluster out by one instance. Use a test cluster.
 #
-#   pgee/test/verify-tde.sh <cluster> [namespace]
+#   pgee/test/cluster.sh <cluster> [namespace]
 set -eu
 
 C=${1:?usage: $0 <cluster> [namespace]}
@@ -106,4 +106,4 @@ check_all
 k patch clusters.postgresql.cnpg.io "$C" --type=merge -p "{\"spec\":{\"instances\":$N}}" >/dev/null
 wait_ready 900
 
-echo "== passed. Not covered here: backup/restore, key service outage, KEK rotation (see PGEE.md)"
+echo "== passed. Not covered here: backup/restore, key service outage, KEK rotation (see pgee/docs/operations.md)"

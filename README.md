@@ -1,326 +1,106 @@
-[![CloudNativePG](./logo/cloudnativepg.png)](https://cloudnative-pg.io/)
+# Encrypted PostgreSQL images for CloudNativePG
 
-> **IMPORTANT:** Starting in August 2025, the [Official Postgres Image](https://hub.docker.com/_/postgres),
-> maintained by the [PostgreSQL Docker Community](https://github.com/docker-library/postgres),
-> has discontinued support for Debian `bullseye`.
-> In response, the CloudNativePG project has completed the transition to the
-> new `bake`-based build process for all `system` images. We now build directly
-> on top of the official Debian slim images, fully detaching from the official
-> Postgres image.
+[![PGEE](https://github.com/isikemre/postgres-containers/actions/workflows/pgee.yml/badge.svg)](https://github.com/isikemre/postgres-containers/actions/workflows/pgee.yml)
 
----
+This repository builds [CloudNativePG](https://cloudnative-pg.io) (CNPG) images
+with [CYBERTEC PostgreSQL Enterprise Edition](https://www.cybertec-postgresql.com)
+(PGEE) instead of community PostgreSQL. Every cluster you create with them is
+encrypted on disk with Transparent Data Encryption (TDE). The CNPG operator
+stays as it is.
 
-# CNPG PostgreSQL Container Images
+It is a fork of
+[cloudnative-pg/postgres-containers](https://github.com/cloudnative-pg/postgres-containers)
+and follows it by itself. Every night it merges the changes from CNPG, picks up
+new PGEE builds, and builds and tests the images.
 
-This repository provides maintenance scripts for generating
-**immutable application containers** for all supported
-[PostgreSQL major versions](https://www.postgresql.org/support/versioning/):
+You build the images yourself and push them to your own registry. PGEE needs a
+CYBERTEC subscription, so this repository contains no packages and publishes no
+images.
 
-| Version | Release Date | EOL        |
-|:-------:|:------------:|:----------:|
-|    19   | 2026-11-19   | 2031-11-19 |
-|    18   | 2025-09-25   | 2030-11-14 |
-|    17   | 2024-09-26   | 2029-11-08 |
-|    16   | 2023-09-14   | 2028-11-09 |
-|    15   | 2022-10-13   | 2027-11-11 |
+## Quick start
 
-These images are designed to serve as operands of the
-[CloudNativePG (CNPG) operator](https://cloudnative-pg.io) in Kubernetes
-environments, and are not intended for standalone use.
+You need Docker with buildx and access to the CYBERTEC repository.
 
-## Key Features
+1. Describe your package repository. Copy the two templates and fill in your
+   login. Git ignores `_pgee/`.
 
-CloudNativePG PostgreSQL container images:
+   ```bash
+   mkdir -p _pgee
+   cp pgee/examples/cybertec.sources pgee/examples/auth.conf _pgee/
+   ```
 
-- Are built on top of **Debian Linux** (`stable` and `oldstable`).
-- Provide **multi-architecture support**, including `linux/amd64` and
-  `linux/arm64`.
-- Ship with **build attestations**, such as Software Bills of Materials (SBOMs)
-  and provenance metadata.
-- Are published in the [CloudNativePG GitHub Container Registry](https://github.com/cloudnative-pg/postgres-containers/pkgs/container/postgresql).
-- Are **automatically rebuilt every week** (on Mondays) to remain up to date
-  with the latest upstream security and bug fixes.
+2. Build the images and push them.
 
-## Debian Releases
+   ```bash
+   docker login registry.example.com
+   export PGEE_REGISTRY=registry.example.com/db
+   export APT_SOURCES=_pgee/cybertec.sources APT_AUTH=_pgee/auth.conf
+   pgee/ci/build.sh     # push to registry.example.com/db/postgresql-ee-testing
+   pgee/ci/smoke.sh     # test encryption, replication and pg_rewind
+   pgee/ci/promote.sh   # copy to registry.example.com/db/postgresql-ee
+   ```
 
-CloudNativePG PostgreSQL container images are based on the official `stable`
-and `oldstable` Debian releases, maintained and supported by the
-[Debian Project](https://www.debian.org/releases/).
+3. Create the encryption key and a cluster. Store a copy of the key outside
+   Kubernetes first. Without it, the database and all backups are lost.
 
-The table below summarises the support lifecycle of relevant Debian versions,
-including End-of-Life (EOL) and Long-Term Support (LTS) dates.
+   ```bash
+   openssl rand -hex 32 >_pgee/tde.key
+   kubectl create secret generic pgee-tde-key --from-file=key=_pgee/tde.key
+   kubectl apply -f pgee/examples/cluster-secret.yaml
+   ```
 
-| Name                      | Version | Release Date |     EOL    |     LTS    |   Status   |
-| ------------------------- | :-----: | :----------: | :--------: | :--------: | :--------- |
-| Trixie (`stable`)         |    13   |  2025-08-09  | 2028-08-09 | 2030-06-30 | Supported  |
-| Bookworm (`oldstable`)    |    12   |  2023-06-10  | 2026-06-10 | 2028-06-30 | Supported  |
+No subscription yet? Use the `public` repository named in
+[`cybertec.sources`](pgee/examples/cybertec.sources) and set
+`PGEE_ALLOW_DEMO=true`. The demo packages allow 1 GB per table.
 
-> **IMPORTANT:** The CloudNativePG project provides full support for
-> Debian-based images until each release reaches its official End-of-Life
-> (EOL). After EOL and until the start of Long-Term Support (LTS), images for the
-> deprecated releases, such as `oldoldstable`, are maintained on a
-> **best-effort basis**. If discontinuation becomes necessary before the LTS
-> date, a minimum **three-month advance notice** will be posted on this page.
+## Images
 
-## Image Types
+| Tag | Changes |
+|---|---|
+| `17-minimal-noble` | with every build |
+| `17.12-minimal-noble` | with every build of 17.12 |
+| `17.12-202612290200-minimal-noble` | never |
 
-We currently provide and maintain three main types of PostgreSQL images:
+`minimal` is PostgreSQL alone. `standard` adds all locales, pgAudit, pgvector
+and pg_failover_slots, plus JIT for PostgreSQL 18. The base is Ubuntu 24.04. Set
+`PGEE_BASE_IMAGES=debian:trixie-slim` to use Debian.
 
-* [`minimal`](#minimal-images)
-* [`standard`](#standard-images)
-* [`system`](#system-images-deprecated)
+## Nightly builds in your GitLab
 
-Both `minimal` and `standard` images are designed to work with backup plugins
-such as [Barman Cloud](https://github.com/cloudnative-pg/plugin-barman-cloud).
+The included pipeline runs in a self-managed GitLab, also without direct
+internet access. An HTTP proxy and a registry such as Harbor are enough.
 
-The `system` images, built on top of the `standard` ones, also include the
-Barman Cloud binaries.
-
-### Minimal Images
-
-Minimal images are lightweight and built on top of the
-[official Debian images](https://hub.docker.com/_/debian).
-They use the [APT PostgreSQL packages](https://wiki.postgresql.org/wiki/Apt)
-maintained by the PostgreSQL Global Development Group (PGDG).
-
-These images are identified by the inclusion of `minimal` in their tag names,
-for example: `17.6-minimal-trixie`.
-
-> [!NOTE]
-> Starting with PostgreSQL 18, `minimal` images will **not** include
-> LLVM JIT support (shipped in the `postgresql-MM-jit` package, where `MM`
-> represents the PostgreSQL major version). JIT will be available only in the
-> `standard` image.
-
-### Standard Images
-
-Standard images are an extension of the `minimal` images, enhanced with the
-following additional features:
-
-- PGAudit
-- Postgres Failover Slots
-  - For PostgreSQL 18 and earlier: included
-  - From PostgreSQL 19 onwards: not included, as the package is not
-    available
-- pgvector
-- All Locales
-- LLVM JIT support
-  - For PostgreSQL 17 and earlier: included in the main PostgreSQL packages,
-    also available in `minimal` images
-  - From PostgreSQL 18 onwards: provided by the separate `postgresql-MM-jit`
-    package
-
-Standard images are identifiable by the `standard` tag in their names, such as:
-`17.6-standard-trixie`.
-
-> [!NOTE] 
-> Standard images are designed to offer functionality equivalent to
-> the legacy `system` images when used with CloudNativePG. To achieve parity,
-> you must use the [Barman Cloud Plugin](https://github.com/cloudnative-pg/plugin-barman-cloud)
-> as a replacement for the native Barman Cloud support in `system` images.
-
-### System Images (deprecated)
-
-Starting from September 2025, system images are based on the `standard` image
-and include Barman Cloud binaries.
-
-> [!IMPORTANT]
-> The `system` images are deprecated and will be removed once
-> in-core support for Barman Cloud in CloudNativePG is phased out. While you
-> can still use them as long as in-core Barman Cloud remains available, you
-> should plan to migrate to either a `minimal` or `standard` image together
-> with the Barman Cloud plugin—or adopt another supported backup solution.
-
-## Image Tags
-
-Each image is identified by its digest and a main tag of the form:
-
-```
-MM.mm-TS-TYPE-OS
+```mermaid
+flowchart LR
+  cnpg[CNPG changes] --> update
+  pgee[New PGEE build] --> update
+  update[Merge request] --> build[Build] --> smoke[Smoke test] --> harbor[(Your registry)]
+  harbor --> catalog[ClusterImageCatalog]
 ```
 
-where:
+New images reach your registry only after they pass the test. Your clusters
+change only when you apply the new image catalog. See
+[Set up GitLab](pgee/docs/gitlab.md).
 
-- `MM` is the PostgreSQL major version (e.g. `16`)
-- `mm` is the PostgreSQL minor version (e.g. `10`)
-- `TS` is the build timestamp with minute precision (e.g. `202509090953`)
-- `TYPE` is image type (e.g. `minimal`)
-- `OS` is the underlying distribution (e.g. `trixie`)
+## Before you go to production
 
-For example: `16.10-202509090953-minimal-trixie`.
+- Read [Operations](pgee/docs/operations.md). It covers keys, backups, restores
+  and major upgrades.
+- TDE protects files on disk: data, WAL and physical backups. A `pg_dump` is
+  plain text.
+- An existing cluster cannot be encrypted in place. Import it into a new one.
+- CNPG supports community PostgreSQL only. Ask CYBERTEC for a written support
+  statement for PGEE on CNPG.
 
-### Rolling Tags
+## How the fork stays current
 
-In addition to fully qualified tags, rolling tags are available in the
-following formats:
+CNPG's build files are not modified, so merges have nothing to conflict with.
+[`render.sh`](pgee/ci/render.sh) derives [`pgee/Dockerfile`](pgee/Dockerfile)
+from CNPG's `Dockerfile` and stops with an error if it no longer recognizes it.
+Everything PGEE needs is in [`pgee/`](pgee).
 
-- `MM.mm-TYPE-OS`: latest image for a given PostgreSQL *minor* version
-  (`16.10`) of a specific type (`minimal`) on a Debian version (`trixie`).
-  For example: `16.10-minimal-trixie`.
-- `MM-TYPE-OS`: latest image for a given PostgreSQL *major* version (`16`) of
-  a specific type (`minimal`) on a Debian version (`trixie`).
-  For example: `16-minimal-trixie`.
+## License
 
-### Recommendation
-
-While the most reliable way to reference an image is by its digest, the
-`MM.mm-TYPE-OS` tag usually provides a good balance between stability and
-convenience for most use cases.
-
-### Deprecated Rolling Tags
-
-For historical reasons, the `system` image used to carry two additional rolling
-tags:
-
-- `MM.mm`: latest `system` image for a given PostgreSQL *minor* version (e.g.
-  `16.10`) on Debian `bullseye`.
-- `MM`: latest `system` image for a given PostgreSQL *major* version (e.g.
-  `16`) on Debian `bullseye`.
-
-**IMPORTANT:** These tags are **deprecated**, they aren't being generated anymore
-and existing ones will be **removed** from the container registry.
-Please migrate to one of the supported tag formats that explicitly include
-both the **image type** and the **distribution version** (e.g. `16.10-minimal-trixie`).
-
-## Image Catalogs
-
-CloudNativePG publishes `ClusterImageCatalog` manifests for CloudNativePG in
-the [`artifacts` repository](https://github.com/cloudnative-pg/artifacts/tree/main/image-catalogs),
-with one catalog available for each supported combination of image type and
-operating system version.
-
-**IMPORTANT:** If you are still relying on the legacy
-[`ClusterImageCatalog-bookworm.yaml`](Debian/ClusterImageCatalog-bookworm.yaml)
-manifest, please migrate to the new catalog as soon as possible. This legacy
-manifest is deprecated and will be removed along with the `system` image.
-
-## Security
-
-### Build Attestations
-
-CNPG PostgreSQL Container Images are built with the following attestations to
-ensure transparency and traceability:
-
-- **[Software Bill of Materials
-  (SBOM)](https://docs.docker.com/build/metadata/attestations/sbom/):** A
-  comprehensive list of software artifacts included in the image or used during
-  its build process, formatted using the [in-toto SPDX predicate standard](https://github.com/in-toto/attestation/blob/main/spec/predicates/spdx.md).
-
-- **[Provenance](https://docs.docker.com/build/metadata/attestations/slsa-provenance/):**
-  Metadata detailing how the image was built, following the [SLSA Provenance](https://slsa.dev)
-  framework.
-
-For example, to retrieve the SBOM of a multi-architecture image for a specific
-platform (e.g. `linux/amd64`), you can use the following command:
-
-```bash
-docker buildx imagetools inspect <IMAGE> \
-  --format '{{ json (index .SBOM "linux/amd64").SPDX }}'
-```
-
-This command outputs the SBOM in JSON format, providing a detailed view of the
-software components and build dependencies.
-
-### Image Signatures
-
-The [`minimal`](#minimal-images) and [`standard`](#standard-images) CloudNativePG container images are securely signed using
-[cosign](https://github.com/sigstore/cosign), a tool within the
-[Sigstore](https://www.sigstore.dev/) ecosystem.
-This signing process is automated via GitHub Actions and leverages
-[short-lived tokens issued through OpenID Connect](https://docs.github.com/en/actions/security-for-github-actions/security-hardening-your-deployments/about-security-hardening-with-openid-connect).
-
-The token issuer is `https://token.actions.githubusercontent.com`, and the
-signing identity corresponds to a GitHub workflow executed under the
-`cloudnative-pg/postgres-containers` repository. This workflow uses the
-[`cosign-installer` action](https://github.com/marketplace/actions/cosign-installer)
-to facilitate the signing process.
-
-To verify the authenticity of an image using its digest, you can run the
-following `cosign` command:
-
-```sh
-cosign verify IMAGE \
-  --certificate-identity-regexp="^https://github.com/cloudnative-pg/postgres-containers/" \
-  --certificate-oidc-issuer="https://token.actions.githubusercontent.com"
-```
-
-## Image Scanning in CI/CD
-
-To further strengthen the security of our container images, we perform
-automated image scanning as part of our CI/CD workflows. These scans help
-ensure that our images adhere to best practices and remain free of known
-vulnerabilities before they are published or deployed:
-
-- **Dockle**: Verifies configuration best practices for container images. Runs
-  during the build stage; critical failures can block the build.
-- **Snyk**: Detects vulnerabilities in OS packages, libraries, and dependencies
-  within the container. Runs after image build.
-
-## Building Images
-
-For detailed instructions on building PostgreSQL container images, refer to the
-[BUILD.md](BUILD.md) file.
-
-## Automated updates with Renovate
-
-[Renovate](https://github.com/renovatebot/renovate) can be used to automatically update various dependencies.
-As CloudNativePG's `Cluster` CRDs are not automatically picked up by Renovate, a custom regex manager must be configured.
-The example below uses [JSON5](https://json5.org/); save it as `renovate.json5`, or convert keys/comments for use in `renovate.json`:
-
-```json5
-{
-  customManagers: [
-    {
-      // CloudNativePG Cluster imageName
-      customType: 'regex',
-      managerFilePatterns: [
-        '/\\.yaml$/',
-      ],
-      matchStrings: [
-        'imageName: (?<depName>[^\\s:]+):(?<currentValue>[^\\s@]+)(?:@(?<currentDigest>sha256:[a-f0-9]{64}))?',
-      ],
-      datasourceTemplate: 'docker',
-      // matches: 17.6-202509151215-minimal-trixie
-      versioningTemplate: 'regex:^(?<major>\\d+)\\.(?<minor>\\d+)-(?<patch>\\d+)-(?<compatibility>\\S+)$',
-      autoReplaceStringTemplate: 'imageName: {{{depName}}}:{{{newValue}}}{{#if newDigest}}@{{{newDigest}}}{{/if}}',
-    }
-  ],
-  packageRules: [
-    {
-      matchPackageNames: ['ghcr.io/cloudnative-pg/postgresql'],
-      matchUpdateTypes: ['major'],
-      dependencyDashboardApproval: true,
-    }
-  ]
-}
-```
-
-Renovate will never change the `compatibility` part of the tag (image flavour and Debian base, e.g. `system-bookworm`), so upgrades stay on the same OS and glibc/ICU.
-Switching to a different base (e.g. from `bookworm` to `trixie`) is a manual operation because of [PostgreSQL locale-data implications](https://wiki.postgresql.org/wiki/Locale_data_changes).
-PostgreSQL major-version updates are routed through the [dependency dashboard](https://docs.renovatebot.com/key-concepts/dashboard/) so they can be planned and applied by a human.
-To keep references fully reproducible, you can also enable [`pinDigests`](https://docs.renovatebot.com/configuration-options/#pindigests) scoped to the CloudNativePG image.
-If your repository contains other YAML manifests, narrow `managerFilePatterns` to the directory holding your `Cluster` resources, e.g. `'/clusters/.*\\.yaml$/'`.
-
-## License and copyright
-
-This software is available under [Apache License 2.0](LICENSE).
-
-Copyright © contributors to CloudNativePG, established as CloudNativePG a Series of LF Projects, LLC.
-
-Barman Cloud is distributed by EnterpriseDB under the
-[GNU GPL 3 License](https://github.com/EnterpriseDB/barman/blob/master/LICENSE).
-
-PGAudit is distributed under the
-[PostgreSQL License](https://github.com/pgaudit/pgaudit/blob/master/LICENSE).
-
-Postgres Failover Slots is distributed by EnterpriseDB under the
-[PostgreSQL License](https://github.com/EnterpriseDB/pg_failover_slots/blob/master/LICENSE).
-
-pgvector is distributed under the
-[PostgreSQL License](https://github.com/pgvector/pgvector/blob/master/LICENSE).
-
-## Trademarks
-
-*[Postgres, PostgreSQL and the Slonik Logo](https://www.postgresql.org/about/policies/trademarks/)
-are trademarks or registered trademarks of the PostgreSQL Community Association
-of Canada, and used with their permission.*
+The code is under the [Apache License 2.0](LICENSE), like the original. PGEE is
+commercial software from CYBERTEC. This project is not affiliated with CYBERTEC
+or CloudNativePG.

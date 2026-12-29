@@ -6,7 +6,7 @@
 #
 #   key=$(openssl rand -hex 32); echo "$key" > /tmp/dek.hex; chmod 644 /tmp/dek.hex
 #   docker run --rm -v "$PWD/pgee/test:/t:ro" -v /tmp/dek.hex:/dek.hex:ro \
-#     -e TDE_KEY_SOURCE=file -e TDE_KEY_FILE=/dek.hex <image> /t/smoke-local.sh
+#     -e TDE_KEY_SOURCE=file -e TDE_KEY_FILE=/dek.hex <image> /t/image.sh
 set -eu
 cd /tmp
 B=/var/lib/postgresql

@@ -10,7 +10,7 @@ metadata:
   name: pgee-vault
 spec:
   instances: 3
-  imageName: registry.example.com/db/postgresql-ee:17-minimal-trixie
+  imageName: registry.example.com/db/postgresql-ee:17-minimal-noble
 
   bootstrap:
     initdb:

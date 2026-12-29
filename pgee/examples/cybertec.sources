@@ -1,0 +1,12 @@
+# Your PGEE package repository. @VERSION_CODENAME@ becomes the codename of the
+# base image, e.g. noble. Use one of these as URIs:
+#
+#   https://deb.cybertec-postgresql.com/pgee     subscription, needs auth.conf
+#   https://deb.cybertec-postgresql.com/public   demo, 1 GB per table
+#   your internal mirror
+Types: deb
+URIs: https://deb.cybertec-postgresql.com/pgee
+Suites: @VERSION_CODENAME@
+Components: main
+# Keep this path. The build puts pgee/cybertec.asc or your APT_KEYRING there.
+Signed-By: /etc/apt/keyrings/custom.asc
