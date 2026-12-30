@@ -72,10 +72,12 @@ internet access. An HTTP proxy and a registry such as Harbor are enough.
 
 ```mermaid
 flowchart LR
-  cnpg[CNPG changes] --> update
-  pgee[New PGEE build] --> update
-  update[Merge request] --> build[Build] --> smoke[Smoke test] --> harbor[(Your registry)]
-  harbor --> catalog[ClusterImageCatalog]
+  cnpg["CNPG<br>original on GitHub"] -->|checked every night| gitlab
+  subgraph net [Your network]
+    apt["Package repository<br>PGEE"] --> gitlab["GitLab<br>builds and tests"]
+    gitlab --> registry["Registry<br>new images"]
+    registry -.->|by hand| cluster["Clusters<br>Kubernetes"]
+  end
 ```
 
 New images reach your registry only after they pass the test. Your clusters
